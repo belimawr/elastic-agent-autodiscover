@@ -94,6 +94,7 @@ type item struct {
 }
 
 type watcher struct {
+	name         string
 	client       kubernetes.Interface
 	informer     cache.SharedInformer
 	store        cache.Store
@@ -156,6 +157,7 @@ func NewNamedWatcherWithInformer(
 
 	ctx, cancel := context.WithCancel(context.TODO())
 	w := &watcher{
+		name:         name,
 		client:       client,
 		informer:     informer,
 		store:        store,
@@ -274,13 +276,52 @@ func (w *watcher) CachedObject() runtime.Object {
 
 // Start watching pods
 func (w *watcher) Start() error {
-	go w.informer.Run(w.ctx.Done())
+	w.logger.Infof(
+		"========== Starting Kubernetes watcher %q (watcher=%p, informer=%p, informer_stopped=%t, cache_synced=%t, queue_shutting_down=%t, context_error=%v, store_items=%d)",
+		w.name,
+		w,
+		w.informer,
+		w.informer.IsStopped(),
+		w.informer.HasSynced(),
+		w.queue.ShuttingDown(),
+		w.ctx.Err(),
+		len(w.store.List()),
+	)
+
+	go func() {
+		runStarted := time.Now()
+		w.logger.Infof(
+			"========== Starting Kubernetes SharedInformer.Run for watcher %q (watcher=%p, informer=%p)",
+			w.name,
+			w,
+			w.informer,
+		)
+		w.informer.Run(w.ctx.Done())
+		w.logger.Infof(
+			"========== Kubernetes SharedInformer.Run exited for watcher %q (watcher=%p, informer=%p, run_duration=%s, informer_stopped=%t, cache_synced=%t, context_error=%v, store_items=%d)",
+			w.name,
+			w,
+			w.informer,
+			time.Since(runStarted),
+			w.informer.IsStopped(),
+			w.informer.HasSynced(),
+			w.ctx.Err(),
+			len(w.store.List()),
+		)
+	}()
 
 	if !cache.WaitForCacheSync(w.ctx.Done(), w.informer.HasSynced) {
 		return fmt.Errorf("kubernetes informer unable to sync cache")
 	}
 
-	w.logger.Debugf("cache sync done")
+	w.logger.Infof(
+		"========== Kubernetes watcher %q cache sync completed (watcher=%p, informer=%p, informer_stopped=%t, store_items=%d)",
+		w.name,
+		w,
+		w.informer,
+		w.informer.IsStopped(),
+		len(w.store.List()),
+	)
 
 	// Wrap the process function with wait.Until so that if the controller crashes, it starts up again after a second.
 	go wait.Until(func() {
@@ -292,8 +333,28 @@ func (w *watcher) Start() error {
 }
 
 func (w *watcher) Stop() {
+	w.logger.Infof(
+		"========== Stopping Kubernetes watcher %q (watcher=%p, informer=%p, informer_stopped=%t, cache_synced=%t, queue_shutting_down=%t, context_error=%v, store_items=%d)",
+		w.name,
+		w,
+		w.informer,
+		w.informer.IsStopped(),
+		w.informer.HasSynced(),
+		w.queue.ShuttingDown(),
+		w.ctx.Err(),
+		len(w.store.List()),
+	)
 	w.queue.ShutDown()
 	w.stop()
+	w.logger.Infof(
+		"========== Kubernetes watcher %q Stop 'done-ish' (watcher=%p, informer=%p, queue_shutting_down=%t, context_error=%v, store_items=%d)",
+		w.name,
+		w,
+		w.informer,
+		w.queue.ShuttingDown(),
+		w.ctx.Err(),
+		len(w.store.List()),
+	)
 }
 
 // enqueue takes the most recent object that was received, figures out the namespace/name of the object
